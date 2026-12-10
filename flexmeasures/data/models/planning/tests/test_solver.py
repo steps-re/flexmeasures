@@ -3853,6 +3853,58 @@ def test_stock_only_entry_first_keeps_device_alignment(
     np.testing.assert_allclose(b_schedule.abs().sum(), 0, atol=1e-3)
 
 
+def test_stock_only_entry_with_soc_targets_does_not_warn_about_horizon(
+    db, building, setup_generic_asset_types, caplog
+):
+    """A stock-only entry with soc-targets must not log a planning horizon warning.
+
+    The entry only has the shared stock's state-of-charge sensor, which is instantaneous.
+    Counting the maximum planning horizon (in steps) in that sensor's resolution gave a
+    horizon of 0:00:00, so every target looked like it exceeded the schedule's start.
+    """
+    battery_type = setup_generic_asset_types["battery"]
+    site = _add_parent_site(db, building, "horizon warning test site")
+    power, soc = _add_battery_device(db, site, battery_type, "horizon warning test")
+    db.session.commit()
+
+    resolution = timedelta(minutes=15)
+    start = pd.Timestamp("2020-01-01T00:00:00", tz="Europe/Amsterdam")
+    end = start + timedelta(hours=2)
+
+    flex_model = [
+        {
+            "sensor": power.id,
+            "state-of-charge": {"sensor": soc.id},
+            "power-capacity": "3 kW",
+        },
+        {
+            "state-of-charge": {"sensor": soc.id},
+            "soc-at-start": "5 kWh",
+            "soc-min": "0 kWh",
+            "soc-max": "10 kWh",
+            "soc-targets": [{"datetime": end.isoformat(), "value": "5 kWh"}],
+        },
+    ]
+
+    scheduler: Scheduler = StorageScheduler(
+        asset_or_sensor=site,
+        start=start,
+        end=end,
+        resolution=resolution,
+        flex_model=flex_model,
+        flex_context={
+            "consumption-price": "100 EUR/MWh",
+            "production-price": "0 EUR/MWh",
+            "site-power-capacity": "100 kW",
+        },
+        return_multiple=True,
+    )
+    with caplog.at_level(logging.WARNING):
+        scheduler.compute()
+
+    assert "Maximum scheduling horizon" not in caplog.text
+
+
 def test_device_without_soc_sensor_keeps_soc_params_when_stock_only_entry_present(
     db, building, setup_generic_asset_types
 ):

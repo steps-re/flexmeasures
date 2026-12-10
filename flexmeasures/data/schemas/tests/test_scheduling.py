@@ -1,4 +1,5 @@
-from datetime import datetime
+from datetime import datetime, timedelta
+import logging
 import pytz
 import pytest
 
@@ -14,6 +15,7 @@ from flexmeasures.data.schemas.scheduling.storage import (
     StorageFlexModelSchema,
     DBStorageFlexModelSchema,
 )
+from flexmeasures.data.models.time_series import Sensor
 from flexmeasures.data.schemas.sensors import (
     TimedEventSchema,
     VariableQuantityField,
@@ -189,6 +191,56 @@ def test_storage_flex_model_schema_preserves_off_tick_soc_datetimes(
     assert flex_model["soc_targets"][0]["datetime"] == pd.Timestamp(
         "2023-01-01T00:04:40+00:00"
     )
+
+
+@pytest.mark.parametrize(
+    "event_resolution, warns",
+    [
+        # a regular sensor still gets the warning for a target beyond the horizon
+        (timedelta(hours=1), True),
+        # an instantaneous (state-of-charge) sensor has no resolution to count the horizon in
+        (timedelta(0), False),
+    ],
+)
+def test_storage_flex_model_schema_horizon_warning(
+    db, app, dummy_asset, caplog, event_resolution, warns
+):
+    """A target far beyond the planning horizon warns, unless the sensor is instantaneous.
+
+    Counting the horizon's steps in an instantaneous resolution gives a horizon of 0:00:00,
+    which made every target of a stock-only entry (state-of-charge sensor only) look too late.
+    """
+    sensor = Sensor(
+        f"horizon sensor {event_resolution}",
+        generic_asset=dummy_asset,
+        event_resolution=event_resolution,
+        unit="MWh",
+    )
+    db.session.add(sensor)
+    db.session.flush()
+    start = datetime(2023, 1, 1, tzinfo=pytz.UTC)
+
+    schema = StorageFlexModelSchema(sensor=sensor, start=start)
+    with caplog.at_level(logging.WARNING):
+        schema.load(
+            {
+                "soc-at-start": "0 MWh",
+                "soc-targets": [
+                    {"datetime": "2023-01-01T02:00:00+00:00", "value": "1 MWh"}
+                ],
+            }
+        )
+        assert "Maximum scheduling horizon" not in caplog.text
+        schema.load(
+            {
+                "soc-at-start": "0 MWh",
+                "soc-targets": [
+                    {"datetime": "2024-01-01T00:00:00+00:00", "value": "1 MWh"}
+                ],
+            }
+        )
+    assert ("Maximum scheduling horizon" in caplog.text) == warns
+    assert "Maximum scheduling horizon is 0:00:00" not in caplog.text
 
 
 @pytest.mark.parametrize(
