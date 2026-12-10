@@ -600,6 +600,10 @@ class StorageFlexModelSchema(Schema):
         max_target_datetime = max([target["end"] for target in soc_targets])
         max_server_horizon = current_app.config.get("FLEXMEASURES_MAX_PLANNING_HORIZON")
         if isinstance(max_server_horizon, int):
+            # a horizon in steps needs a resolution to count in, which an instantaneous sensor
+            # (e.g. the state-of-charge sensor of a stock-only entry) does not have
+            if self.sensor.event_resolution == timedelta(0):
+                return
             max_server_horizon *= self.sensor.event_resolution
         # just telling the type checker that we are sure it is a timedelta now
         max_server_horizon = cast(timedelta, max_server_horizon)
